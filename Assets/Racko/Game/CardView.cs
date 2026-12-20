@@ -62,13 +62,18 @@ namespace Racko.Game
         public void Step(float dt, float time)
         {
             // position: a stiff spring that overshoots a touch
-            PosVel += (TPos - Pos) * (150f * dt);
+            // a card going somewhere further off rises on the way and comes down at the end, so it passes over the
+            // cards lying on the table instead of slicing through them
+            var far = new Vector2(TPos.x - Pos.x, TPos.y - Pos.y).magnitude;
+            var goal = TPos;
+            goal.z -= Mathf.Clamp(far * 0.45f, 0f, 2.2f);
+            PosVel += (goal - Pos) * (150f * dt);
             PosVel *= Mathf.Exp(-13f * dt);
-            var wasAbove = Pos.z <= TPos.z;
+            var wasAbove = Pos.z <= goal.z;
             Pos += PosVel * dt;
             // it can bounce sideways and up, but never sink past where it lands: overshooting into the table would
             // put it behind the cards under it on a pile, and their numbers would show through
-            if (wasAbove && Pos.z > TPos.z) { Pos.z = TPos.z; if (PosVel.z > 0f) PosVel.z = 0f; }
+            if (wasAbove && Pos.z > goal.z) { Pos.z = goal.z; if (PosVel.z > 0f) PosVel.z = 0f; }
 
             // rotation: the target, plus a lean into the motion, plus a gentle sway at rest
             var lean = new Vector3(

@@ -30,7 +30,7 @@ namespace Racko.Game
         private int _shownRound;
 
         private static readonly Vector3 DeckAt = new Vector3(-2.4f, 1.5f, 0f), PileAt = new Vector3(2.4f, 1.5f, 0f);
-        private const float RackY = -4.9f, Gap = 2.05f, Lift = -2.6f;
+        private const float RackY = -4.9f, Gap = 2.18f, Lift = -2.6f; // (Gap: room between rack cards, even when one pops or tilts)
 
         // what the mouse is over
         private int _hoverSlot = -1;
@@ -444,7 +444,9 @@ namespace Racko.Game
                         if (!_whooshed) { _whooshed = true; Sound.Play(Sfx.Whoosh, 0.8f); }
                         Sound.Play(Sfx.Flick, 0.35f, 1f + 0.05f * (s % 4));
                     }
-                    var at = centre + new Vector3((s - 4.5f) * Gap * scale, 0f, 0f);
+                    // each slot a hair nearer than the one on its left, so if two ever touch the right one is always on
+                    // top (instead of the two flickering through each other)
+                    var at = centre + new Vector3((s - 4.5f) * Gap * scale, 0f, -0.02f * s);
                     var hot = mine && s == _hoverSlot && m.Phase == Phase.Place;
                     // a little arc, like a fanned hand, on your rack
                     var arc = mine ? -Mathf.Pow((s - 4.5f) / 4.5f, 2f) * 0.25f : 0f;
@@ -457,7 +459,7 @@ namespace Racko.Game
                     }
                     c.TPos = at + new Vector3(0f, arc + up + (hot ? 0.55f : 0f), hot ? -1.2f : 0f);
                     c.TRot = new Vector3(0f, mine || reveal ? 0f : 180f, mine ? -(s - 4.5f) * 0.9f : 0f) + (hot ? HoverTilt(at) : Vector3.zero);
-                    c.TScale = scale * (hot ? 1.12f : 1f);
+                    c.TScale = scale * (hot ? 1.06f : 1f); // (a small pop: big enough to see, small enough not to cover the neighbours)
                     c.Sway = true;
                     c.Lean = mine ? 1f : 0.5f;
                     c.TGlow = hot ? 0.9f : reveal && p == m.RoundWinner ? 0.5f : 0f;

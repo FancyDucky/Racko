@@ -45,7 +45,7 @@ namespace Racko.Game
         {
             DontDestroyOnLoad(gameObject);
             Application.runInBackground = true; // keep talking to the others while the window isn't in front
-            QualitySettings.vSyncCount = 1;
+            Settings.Load();
             foreach (var cam in FindObjectsByType<Camera>()) cam.gameObject.SetActive(false); // the scene's camera: ours replaces it
             _table = gameObject.AddComponent<Table>();
             gameObject.AddComponent<Updater>();
@@ -129,6 +129,7 @@ namespace Racko.Game
             Pad.Update();
             SteamNet.Update();
             // B goes back out of the games list and the pause menu
+            if (Pad.Back && _settings) { Pad.TakeBack(); if (_revertAt > 0f) RevertDisplay(); else CloseSettings(); }
             if (Pad.Back && _page == Page.Find) { Pad.TakeBack(); _page = Page.Title; }
             if (Pad.Back && _page == Page.Game && _menuOpen) { Pad.TakeBack(); _menuOpen = false; }
             if (_s == null) return;
@@ -144,9 +145,10 @@ namespace Racko.Game
             if (_s.IsHost && _s.Online) SteamNet.Describe(_s.Playing);
             if (_page == Page.Lobby && _s.Playing) _page = Page.Game;
             if (_page == Page.Game && !_s.Playing && _s.Online) _page = Page.Lobby;
-            _table.Blocked = _menuOpen || Updater.Busy;
+            _table.Blocked = _menuOpen || _settings || Updater.Busy;
             Bots();
-            if (Pad.Start && _page == Page.Game) _menuOpen = !_menuOpen;
+            if (Pad.Start && _settings) CloseSettings();
+            else if (Pad.Start && _page == Page.Game) _menuOpen = !_menuOpen;
         }
 
         /// <summary>Host: bots take their turns after a short think (so you can follow what they do).</summary>
@@ -178,12 +180,18 @@ namespace Racko.Game
             // the controller moves a highlight between buttons, except while it's moving round the table in a match
             var m = _s != null && _s.Playing ? _s.Match : null;
             var tableTurn = m != null && (m.Phase == Phase.Draw || m.Phase == Phase.Place);
-            Ui.PadNav = !(_page == Page.Game && !_menuOpen && tableTurn);
+            Ui.PadNav = _settings || !(_page == Page.Game && !_menuOpen && tableTurn);
             // a new screen: the highlight starts on its first button
-            var key = (int)_page * 10 + (_menuOpen ? 1 : 0) + (m != null && !tableTurn ? 2 : 0);
+            var key = (int)_page * 10 + (_menuOpen ? 1 : 0) + (m != null && !tableTurn ? 2 : 0) + (_settings ? 4 : 0) + (_revertAt > 0f ? 8 : 0);
             if (key != _navKey) { _navKey = key; Ui.Focus = 0; }
             if (Event.current.type == EventType.Layout) Ui.Navigate();
-            switch (_page)
+            if (_settings)
+            {
+                // over the table in a match (its names stay visible underneath), on its own otherwise
+                if (_page == Page.Game && _s != null) _table.DrawHud(LeaveMatch);
+                SettingsPage();
+            }
+            else switch (_page)
             {
                 case Page.Title: TitlePage(); break;
                 case Page.Find: FindPage(); break;
@@ -221,7 +229,7 @@ namespace Racko.Game
             y += 60f;
             if (Ui.Button(new Rect(x, y, w, 50f), "Find games on Steam", steam)) { _page = Page.Find; SteamNet.Find(); }
             y += 60f;
-            if (Ui.Button(new Rect(x, y, w / 2f - 6f, 42f), "Auto-update: " + (Updater.AutoUpdate ? "on" : "off"), true, 17)) Updater.AutoUpdate = !Updater.AutoUpdate;
+            if (Ui.Button(new Rect(x, y, w / 2f - 6f, 42f), "Settings", true, 18)) OpenSettings();
             if (Ui.Button(new Rect(x + w / 2f + 6f, y, w / 2f - 6f, 42f), "Quit", true, 18)) Application.Quit();
 
             var foot = (Pad.Connected ? "Controller: D-pad to move, A to pick, B to go back.   ·   " : "") + "Version " + Updater.Current + (steam ? "   ·   Steam: " + SteamNet.Name : "   ·   " + (SteamNet.Problem ?? "Steam isn't available."));
@@ -325,8 +333,134 @@ namespace Racko.Game
             Ui.Label(new Rect(0f, y - 70f, Ui.W, 50f), "Paused", Ui.Font(40, true, TextAnchor.MiddleCenter), Ui.Gold);
             if (_s.Online) Ui.Label(new Rect(0f, y - 26f, Ui.W, 22f), "(the game goes on for everyone else)", Ui.Font(14, false, TextAnchor.MiddleCenter), Ui.Dim);
             if (Ui.Button(new Rect(x, y, w, 50f), "Keep playing")) _menuOpen = false;
-            if (_s.Online && _s.IsHost && Ui.Button(new Rect(x, y + 60f, w, 50f), "Back to the lobby")) { _s.BackToLobby(); _menuOpen = false; }
-            if (Ui.Button(new Rect(x, y + (_s.Online && _s.IsHost ? 120f : 60f), w, 50f), _s.Online ? "Leave the game" : "Quit to the title")) Leave();
+            if (Ui.Button(new Rect(x, y + 60f, w, 50f), "Settings")) OpenSettings();
+            if (_s.Online && _s.IsHost && Ui.Button(new Rect(x, y + 120f, w, 50f), "Back to the lobby")) { _s.BackToLobby(); _menuOpen = false; }
+            if (Ui.Button(new Rect(x, y + (_s.Online && _s.IsHost ? 180f : 120f), w, 50f), _s.Online ? "Leave the game" : "Quit to the title")) Leave();
+        }
+
+        // ------------------------------------------------------------------ settings
+
+        private bool _settings;
+        // display changes wait for "Apply" (then you have a few seconds to keep them, or they go back)
+        private Settings.Display _pMode, _oldMode;
+        private Vector2Int _pSize, _oldSize;
+        private float _revertAt = -1f;
+        private const float RevertAfter = 12f;
+
+        private void OpenSettings()
+        {
+            _settings = true;
+            _pMode = Settings.Mode;
+            _pSize = new Vector2Int(Settings.Width, Settings.Height);
+        }
+
+        private void CloseSettings()
+        {
+            if (_revertAt > 0f) RevertDisplay();
+            _settings = false;
+        }
+
+        private void ApplyDisplay()
+        {
+            _oldMode = Settings.Mode;
+            _oldSize = new Vector2Int(Settings.Width, Settings.Height);
+            Settings.Mode = _pMode;
+            Settings.Width = _pSize.x;
+            Settings.Height = _pSize.y;
+            Settings.ApplyDisplay();
+            _revertAt = Time.unscaledTime + RevertAfter;
+        }
+
+        private void KeepDisplay()
+        {
+            _revertAt = -1f;
+            Settings.Save();
+        }
+
+        private void RevertDisplay()
+        {
+            _revertAt = -1f;
+            Settings.Mode = _pMode = _oldMode;
+            Settings.Width = _oldSize.x;
+            Settings.Height = _oldSize.y;
+            _pSize = _oldSize;
+            Settings.ApplyDisplay();
+        }
+
+        /// <summary>A setting: its name, then &lt; value &gt;. Returns -1 or 1 when an arrow is pressed.</summary>
+        private static int Row(Rect r, string label, string value, bool enabled = true)
+        {
+            Ui.Label(new Rect(r.x, r.y, 220f, r.height), label, Ui.Font(20), enabled ? Ui.Ink : Ui.Dim);
+            var vx = r.x + 230f;
+            var vw = r.width - 230f;
+            var dir = 0;
+            if (Ui.Button(new Rect(vx, r.y + 4f, 44f, r.height - 8f), "<", enabled, 20)) dir = -1;
+            Ui.Label(new Rect(vx + 50f, r.y, vw - 100f, r.height), value, Ui.Font(19, true, TextAnchor.MiddleCenter), enabled ? Ui.Ink : Ui.Dim);
+            if (Ui.Button(new Rect(vx + vw - 44f, r.y + 4f, 44f, r.height - 8f), ">", enabled, 20)) dir = 1;
+            return dir;
+        }
+
+        private static int Wrap(int i, int n) { return ((i % n) + n) % n; }
+
+        private void SettingsPage()
+        {
+            Ui.Box(new Rect(0f, 0f, Ui.W, Ui.H), new Color(0.01f, 0.03f, 0.03f, 0.82f), 0f);
+            if (_revertAt > 0f) { KeepPrompt(); return; }
+            Heading("Settings", Ui.H * 0.04f, 48);
+            var w = 640f;
+            var x = Ui.W / 2f - w / 2f;
+            var y = Ui.H * 0.17f;
+            const float rh = 50f, gap = 8f;
+            Ui.Box(new Rect(x - 24f, y - 16f, w + 48f, (rh + gap) * 8f + 46f), Ui.Panel, 18f);
+
+            // the window
+            var d = Row(new Rect(x, y, w, rh), "Display", Settings.Name(_pMode));
+            if (d != 0) _pMode = (Settings.Display)Wrap((int)_pMode + d, 3);
+            y += rh + gap;
+            var borderless = _pMode == Settings.Display.Borderless;
+            var sizes = Settings.Sizes();
+            var at = Mathf.Max(0, sizes.IndexOf(_pSize));
+            d = Row(new Rect(x, y, w, rh), "Resolution", borderless ? "Your screen's size" : _pSize.x + " × " + _pSize.y, !borderless);
+            if (d != 0) _pSize = sizes[Mathf.Clamp(at + d, 0, sizes.Count - 1)];
+            y += rh + gap;
+            var changed = _pMode != Settings.Mode || (!borderless && (_pSize.x != Settings.Width || _pSize.y != Settings.Height));
+            if (Ui.Button(new Rect(x + 230f, y, w - 230f, rh - 6f), changed ? "Apply display changes" : "Display is up to date", changed, 18)) ApplyDisplay();
+            y += rh + gap + 6f;
+
+            // smoothness
+            d = Row(new Rect(x, y, w, rh), "VSync", Settings.VSync ? "On (no tearing)" : "Off");
+            if (d != 0) { Settings.VSync = !Settings.VSync; Settings.ApplyFrames(); Settings.Save(); }
+            y += rh + gap;
+            var li = System.Array.IndexOf(Settings.FrameLimits, Settings.FrameLimit);
+            if (li < 0) li = 3;
+            d = Row(new Rect(x, y, w, rh), "Frame limit", Settings.VSync ? "Set by VSync" : Settings.FrameLimit <= 0 ? "No limit" : Settings.FrameLimit + " fps", !Settings.VSync);
+            if (d != 0) { Settings.FrameLimit = Settings.FrameLimits[Mathf.Clamp(li + d, 0, Settings.FrameLimits.Length - 1)]; Settings.ApplyFrames(); Settings.Save(); }
+            y += rh + gap;
+
+            // sound and updates
+            d = Row(new Rect(x, y, w, rh), "Volume", Sound.Volume <= 0.001f ? "Off" : Mathf.RoundToInt(Sound.Volume * 100f) + "%");
+            if (d != 0) { Sound.Volume = Mathf.Clamp01(Mathf.Round((Sound.Volume + d * 0.1f) * 10f) / 10f); Settings.Save(); Sound.Play(Sfx.Place); }
+            y += rh + gap;
+            d = Row(new Rect(x, y, w, rh), "Auto-update", Updater.AutoUpdate ? "On" : "Off");
+            if (d != 0) Updater.AutoUpdate = !Updater.AutoUpdate;
+            y += rh + gap + 20f;
+
+            if (Ui.Button(new Rect(Ui.W / 2f - 130f, y, 260f, 48f), "Back")) CloseSettings();
+            Ui.Label(new Rect(0f, Ui.H - 34f, Ui.W, 24f), "Borderless fills your screen and switches windows smoothly. Fullscreen can be a little faster.", Ui.Font(14, false, TextAnchor.MiddleCenter), Ui.Dim);
+        }
+
+        /// <summary>Right after changing the display: keep it, or it goes back by itself (in case the screen went blank).</summary>
+        private void KeepPrompt()
+        {
+            var left = Mathf.CeilToInt(_revertAt - Time.unscaledTime);
+            if (left <= 0) { RevertDisplay(); return; }
+            var w = 520f;
+            var r = new Rect(Ui.W / 2f - w / 2f, Ui.H / 2f - 100f, w, 200f);
+            Ui.Box(r, new Color(0.03f, 0.07f, 0.06f, 0.97f), 18f);
+            Ui.Label(new Rect(r.x, r.y + 18f, w, 36f), "Keep these display settings?", Ui.Font(24, true, TextAnchor.MiddleCenter), Ui.Gold);
+            Ui.Label(new Rect(r.x, r.y + 60f, w, 28f), "Going back in " + left + "...", Ui.Font(18, false, TextAnchor.MiddleCenter), Ui.Dim);
+            if (Ui.Button(new Rect(r.x + 40f, r.y + 120f, w / 2f - 50f, 50f), "Keep")) KeepDisplay();
+            if (Ui.Button(new Rect(r.x + w / 2f + 10f, r.y + 120f, w / 2f - 50f, 50f), "Go back")) RevertDisplay();
         }
 
         private void LeaveMatch()
@@ -346,6 +480,10 @@ namespace Racko.Game
             Pad.Fake.Enqueue("down"); // the controller highlight on the menu
             yield return new WaitForSeconds(0.3f);
             yield return Shot(folder, "title_pad");
+            OpenSettings();
+            yield return new WaitForSeconds(0.3f);
+            yield return Shot(folder, "settings");
+            _settings = false;
             var bots = 3;
             int.TryParse(Environment.GetEnvironmentVariable("RACKO_SHOTS_BOTS") ?? "3", out bots);
             _bots = Mathf.Clamp(bots, 1, 3);
